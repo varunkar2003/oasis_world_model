@@ -1,0 +1,25 @@
+torch>=2.4
+torchvision>=0.19
+diffusers>=0.34
+transformers>=4.46
+accelerate>=1.1
+sentencepiece
+protobuf
+fastapi>=0.115
+uvicorn[standard]>=0.32
+pydantic>=2.9
+pygame>=2.6
+pillow
+requests
+numpy
+
+# Real Oasis (open-oasis repo) extras
+einops
+timm
+av
+safetensors
+
+# Cosmos video gen extras
+imageio
+imageio-ffmpeg
+

@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>world_model</title>
+  <style>
+    html, body {
+      margin: 0; padding: 0;
+      background: #0a0a0a; color: #ddd;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      height: 100%; overflow: hidden;
+    }
+    body {
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 14px;
+    }
+    h1 { font-size: 14px; color: #888; font-weight: normal; margin: 0; letter-spacing: 2px; }
+    #setup {
+      display: flex; flex-direction: column; gap: 10px;
+      padding: 20px; background: #141414;
+      border: 1px solid #2a2a2a; border-radius: 6px;
+      min-width: 380px;
+    }
+    #setup label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #888; }
+    #setup input {
+      background: #0a0a0a; color: #ddd;
+      border: 1px solid #2a2a2a; padding: 8px 10px;
+      font-family: inherit; font-size: 13px;
+    }
+    #setup .buttons { display: flex; gap: 8px; }
+    #setup button {
+      background: #2a5a2a; color: #fff;
+      border: 0; padding: 10px 14px;
+      cursor: pointer; font-family: inherit; font-size: 13px;
+      letter-spacing: 1px; flex: 1;
+    }
+    #setup button.alt { background: #2a3a5a; }
+    #setup button:disabled { background: #333; color: #777; cursor: not-allowed; }
+    #setup-status { font-size: 11px; color: #888; min-height: 1em; }
+    #game { display: none; flex-direction: column; align-items: center; gap: 6px; }
+    canvas { background: #000; image-rendering: pixelated; cursor: none; border: 1px solid #2a2a2a; }
+    #status { font-size: 12px; color: #888; min-height: 1em; }
+    #help { font-size: 11px; color: #555; max-width: 720px; text-align: center; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <h1>world_model</h1>
+
+  <div id="setup">
+    <label>character
+      <input id="character" value="knight in iron armor" />
+    </label>
+    <label>world
+      <input id="world" value="haunted forest at dusk" />
+    </label>
+    <div class="buttons">
+      <button id="start">play (oasis · minecraft · live)</button>
+      <button id="render" class="alt">render (cosmos · real-world · ~90s)</button>
+    </div>
+    <div id="setup-status"></div>
+  </div>
+
+  <div id="render-view" style="display:none; flex-direction:column; align-items:center; gap:8px;">
+    <video id="video" width="640" controls autoplay loop></video>
+    <div style="font-size:11px; color:#888;" id="render-status"></div>
+    <button id="render-back" style="background:#2a2a2a;color:#ddd;border:0;padding:8px 12px;cursor:pointer;font-family:inherit;font-size:12px;">← back</button>
+  </div>
+
+  <div id="game">
+    <canvas id="canvas" width="640" height="360"></canvas>
+    <div id="status">click the canvas to capture mouse · esc releases · enter to re-prompt</div>
+    <div id="help">w / a / s / d move · space jump · shift sneak · ctrl sprint · left click attack · right click use · 1-9 hotbar · q drop · e inventory</div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const canvas = $("canvas");
+    const ctx = canvas.getContext("2d");
+    const status = $("status");
+    const setupStatus = $("setup-status");
+
+    let ws = null;
+    const pressed = new Set();
+    let buttons = [false, false, false];
+    let mouse_dx = 0, mouse_dy = 0;
+    const SEND_HZ = 12;
+
+    function connect() {
+      const wsUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = () => {
+        const character = $("character").value;
+        const world = $("world").value;
+        ws.send(JSON.stringify({ type: "init", character, world }));
+        setupStatus.textContent = "generating seed image...";
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "status") {
+            if ($("game").style.display === "flex") {
+              status.textContent = msg.msg;
+            } else {
+              setupStatus.textContent = msg.msg;
+            }
+            if (msg.msg === "ready") {
+              $("setup").style.display = "none";
+              $("game").style.display = "flex";
+            }
+          }
+        } else {
+          const blob = new Blob([ev.data], { type: "image/jpeg" });
+          createImageBitmap(blob).then((bmp) => {
+            ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+            bmp.close();
+          });
+        }
+      };
+
+      ws.onclose = () => { status.textContent = "disconnected from server"; };
+      ws.onerror = () => { setupStatus.textContent = "websocket error — is game_web.py running?"; };
+    }
+
+    $("start").addEventListener("click", () => {
+      $("start").disabled = true;
+      $("render").disabled = true;
+      connect();
+    });
+
+    $("render").addEventListener("click", async () => {
+      const startBtn = $("start"), renderBtn = $("render");
+      startBtn.disabled = true; renderBtn.disabled = true;
+      const character = $("character").value;
+      const world = $("world").value;
+      const setupStatus = $("setup-status");
+      setupStatus.textContent = "rendering 5-second clip · this takes ~90-120 seconds...";
+      const t0 = performance.now();
+      const tick = setInterval(() => {
+        const s = ((performance.now() - t0) / 1000).toFixed(0);
+        setupStatus.textContent = `rendering... ${s}s elapsed`;
+      }, 1000);
+      try {
+        const resp = await fetch("/render", {
+          method: "POST",
+          headers: {"content-type": "application/json"},
+          body: JSON.stringify({ character, world }),
+        });
+        clearInterval(tick);
+        if (!resp.ok) {
+          const txt = await resp.text();
+          setupStatus.textContent = `error: ${txt}`;
+          startBtn.disabled = false; renderBtn.disabled = false;
+          return;
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        $("video").src = url;
+        $("setup").style.display = "none";
+        $("render-view").style.display = "flex";
+        $("render-status").textContent = `${character} · ${world} · ${((performance.now()-t0)/1000).toFixed(1)}s render`;
+      } catch (e) {
+        clearInterval(tick);
+        setupStatus.textContent = `error: ${e.message}`;
+        startBtn.disabled = false; renderBtn.disabled = false;
+      }
+    });
+
+    $("render-back").addEventListener("click", () => {
+      $("render-view").style.display = "none";
+      $("setup").style.display = "flex";
+      $("start").disabled = false;
+      $("render").disabled = false;
+      $("setup-status").textContent = "";
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if ($("game").style.display !== "flex") return;
+
+      if (e.key === "Enter") {
+        document.exitPointerLock();
+        const character = prompt("character prompt:", $("character").value);
+        if (character === null) { canvas.requestPointerLock(); return; }
+        const world = prompt("world prompt:", $("world").value);
+        if (world === null) { canvas.requestPointerLock(); return; }
+        $("character").value = character;
+        $("world").value = world;
+        ws.send(JSON.stringify({ type: "reseed", character, world }));
+        status.textContent = "generating new seed...";
+        return;
+      }
+
+      const k = e.key.toLowerCase();
+      pressed.add(k);
+      if (e.key === " " || e.key.startsWith("Arrow")) e.preventDefault();
+    });
+
+    window.addEventListener("keyup", (e) => {
+      pressed.delete(e.key.toLowerCase());
+    });
+
+    canvas.addEventListener("click", () => { canvas.requestPointerLock(); });
+    document.addEventListener("pointerlockchange", () => {
+      const locked = document.pointerLockElement === canvas;
+      status.textContent = locked ? "captured · esc to release · enter to re-prompt" : "click canvas to capture mouse";
+    });
+    document.addEventListener("mousemove", (e) => {
+      if (document.pointerLockElement === canvas) {
+        mouse_dx += e.movementX;
+        mouse_dy += e.movementY;
+      }
+    });
+    canvas.addEventListener("mousedown", (e) => { buttons[e.button] = true; });
+    canvas.addEventListener("mouseup",   (e) => { buttons[e.button] = false; });
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    setInterval(() => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        type: "action",
+        keys: Array.from(pressed),
+        buttons: buttons,
+        mouse_dx: mouse_dx,
+        mouse_dy: mouse_dy,
+      }));
+      mouse_dx = 0;
+      mouse_dy = 0;
+    }, 1000 / SEND_HZ);
+  </script>
+</body>
+</html>
